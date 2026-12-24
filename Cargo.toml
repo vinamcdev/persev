@@ -1,0 +1,9 @@
+[package]
+name = "Persev"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+cozy-chess = { version = "0.3", features = ["pext"] }
+uci-parser = "1.1.0"
+
