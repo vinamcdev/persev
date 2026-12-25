@@ -7,6 +7,7 @@ use crate::{eval, tables::{BoundType, TranspositionTableEntry, reconstruct_princ
 const INF: i32 = 100_000_000;
 pub const MATE: i32 = 99_000_000;
 const MAX_PLY: u16 = 256;
+const REPETITION: usize = 3;
 
 pub struct SearchStats {
     pub nodes: u128,
@@ -29,7 +30,7 @@ pub fn score_is_mate(score: i32) -> bool {
     false
 }
 
-fn quiescence(position: &Board, mut alpha: i32, beta: i32, ply: u16, stop: &AtomicBool, statistics: &mut SearchStats) -> Option<i32> {
+fn quiescence(position: &Board, mut alpha: i32, beta: i32, ply: u16, stop: &AtomicBool, statistics: &mut SearchStats, hashlist: &mut Vec<u64>) -> Option<i32> {
     statistics.nodes += 1;
 
     if position.status() == GameStatus::Won {
@@ -37,6 +38,10 @@ fn quiescence(position: &Board, mut alpha: i32, beta: i32, ply: u16, stop: &Atom
     }
 
     if position.status() == GameStatus::Drawn {
+        return Some(0);
+    }
+
+    if hashlist.iter().filter(|&h| *h == position.hash()).count() == REPETITION {
         return Some(0);
     }
 
@@ -65,7 +70,9 @@ fn quiescence(position: &Board, mut alpha: i32, beta: i32, ply: u16, stop: &Atom
     for mv in legal_moves {
         let mut child = position.clone();
         child.play(mv);
-        let score = -quiescence(&child, -beta, -alpha, ply + 1, stop, statistics)?;
+        hashlist.push(position.hash());
+        let score = -quiescence(&child, -beta, -alpha, ply + 1, stop, statistics, hashlist)?;
+        hashlist.pop();
         if score >= beta {
             return Some(score);
         }
@@ -75,7 +82,7 @@ fn quiescence(position: &Board, mut alpha: i32, beta: i32, ply: u16, stop: &Atom
     return Some(alpha);
 }
 
-fn negamax(position: &Board, depth: u32, mut alpha: i32, mut beta: i32, ply: u16, transposition_table: &mut HashMap<u64, TranspositionTableEntry>, stop: &AtomicBool, statistics: &mut SearchStats) -> Option<i32> {
+fn negamax(position: &Board, depth: u32, mut alpha: i32, mut beta: i32, ply: u16, transposition_table: &mut HashMap<u64, TranspositionTableEntry>, stop: &AtomicBool, statistics: &mut SearchStats, hashlist: &mut Vec<u64>) -> Option<i32> {
     statistics.nodes += 1;
     let zobrist: u64 = position.hash();
 
@@ -101,13 +108,17 @@ fn negamax(position: &Board, depth: u32, mut alpha: i32, mut beta: i32, ply: u16
         return Some(0);
     }
 
+    if hashlist.iter().filter(|&h| *h == zobrist).count() == REPETITION {
+        return Some(0);
+    }
+
     if stop.load(Ordering::Relaxed) {
         return None;
     }
 
     if depth == 0 {
         statistics.tt_inserts += 1;
-        let score: i32 = quiescence(position, alpha, beta, ply, stop, statistics)?;
+        let score: i32 = quiescence(position, alpha, beta, ply, stop, statistics, hashlist)?;
         transposition_table.insert(zobrist, TranspositionTableEntry {
             best_move: None,
             score: score,
@@ -171,7 +182,9 @@ fn negamax(position: &Board, depth: u32, mut alpha: i32, mut beta: i32, ply: u16
     for mv in legal_moves {
         let mut child: Board = position.clone();
         child.play(mv);
-        score = -negamax(&child, depth - 1, -beta, -alpha, ply + 1, transposition_table, stop, statistics)?;
+        hashlist.push(position.hash());
+        score = -negamax(&child, depth - 1, -beta, -alpha, ply + 1, transposition_table, stop, statistics, hashlist)?;
+        hashlist.pop();
         if score > best_score {
             best_score = score;
             best_move = Some(mv);
@@ -211,7 +224,7 @@ fn negamax(position: &Board, depth: u32, mut alpha: i32, mut beta: i32, ply: u16
     Some(best_score)
 }
 
-pub fn search(position: &Board, max_depth: u32, transposition_table: &mut HashMap<u64, TranspositionTableEntry>, stop: &AtomicBool, tx: &Sender<UciResponse>) {
+pub fn search(position: &Board, max_depth: u32, transposition_table: &mut HashMap<u64, TranspositionTableEntry>, stop: &AtomicBool, tx: &Sender<UciResponse>, hashlist: &mut Vec<u64>) {
     let mut principal_variation: Vec<String> = Vec::new();
     for current_depth in 1..=max_depth {
         if stop.load(Ordering::Relaxed) {
@@ -221,7 +234,7 @@ pub fn search(position: &Board, max_depth: u32, transposition_table: &mut HashMa
         let mut statistics: SearchStats = SearchStats::zero();
         let now = time::Instant::now();
 
-        let result = negamax(position, current_depth, -INF, INF, 0, transposition_table, stop, &mut statistics);
+        let result = negamax(position, current_depth, -INF, INF, 0, transposition_table, stop, &mut statistics, hashlist);
         let elapsed = now.elapsed().as_millis();
 
         let Some(score) = result else {

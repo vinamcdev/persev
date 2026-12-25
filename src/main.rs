@@ -19,6 +19,8 @@ fn main() {
     let mut search_handle: Option<JoinHandle<()>> = None;
     let (tx, rx) = mpsc::channel::<UciResponse>();
 
+    let mut hashlist: Vec<u64> = Vec::new();
+
     thread::spawn(move || {
         while let Ok(response) = rx.recv() {
             println!("{}", response);
@@ -41,6 +43,7 @@ fn main() {
             }
             UciCommand::UciNewGame => {
                 transposition_table.lock().unwrap().clear();
+                hashlist.clear();
             }
             UciCommand::Position { fen, moves } => {
                     position = match fen {
@@ -52,6 +55,8 @@ fn main() {
                         let mv = util::parse_uci_move(&position, &mv_string).unwrap();
                         position.play(mv);
                     }
+
+                    hashlist.push(position.hash());
             }
             UciCommand::Go(options) => {
                 if let Some(search_handle) = search_handle.take() {
@@ -65,10 +70,11 @@ fn main() {
                 let thread_stop = Arc::clone(&stop);
                 let thread_tx = tx.clone();
                 let thread_tt = Arc::clone(&transposition_table);
+                let mut thread_hashlist = hashlist.clone();
 
                 search_handle = Some(thread::spawn(move || {
                     let mut tt = thread_tt.lock().unwrap();
-                    search::search(&thread_board, options.depth.unwrap_or(1), &mut tt, &thread_stop, &thread_tx);
+                    search::search(&thread_board, options.depth.unwrap_or(1), &mut tt, &thread_stop, &thread_tx, &mut thread_hashlist);
                 }));
             }
             UciCommand::Stop => {
